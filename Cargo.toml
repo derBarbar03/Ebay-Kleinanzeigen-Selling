@@ -5,7 +5,7 @@ edition = "2021"
 # Steht auf der Kachel in der App-Umgebung
 description = "Inserate für eBay und Kleinanzeigen aus dem PC-Check-Bestand"
 # Hieraus holt die App-Umgebung die Updates
-repository = "https://github.com/derBarbar03/Ebay-Kleinazeigen-Selling"
+repository = "https://github.com/derBarbar03/Ebay-Kleinanzeigen-Selling"
 
 [dependencies]
 eframe = { version = "0.38.1", features = ["glow"] }

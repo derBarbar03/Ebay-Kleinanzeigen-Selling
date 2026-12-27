@@ -54,7 +54,7 @@ Zustandshinweise. Adressen der Hersteller einmal unter Einstellungen hinterlegen
 
 ## In die App-Umgebung
 
-Auf der Startseite der Umgebung „Von GitHub hinzufügen“ und `derBarbar03/Ebay-Kleinazeigen-Selling` eingeben. Die Umgebung lädt die
+Auf der Startseite der Umgebung „Von GitHub hinzufügen“ und `derBarbar03/Ebay-Kleinanzeigen-Selling` eingeben. Die Umgebung lädt die
 exe aus dem neuesten Release und hält sie ab dann aktuell.
 
 ## Entwickeln
