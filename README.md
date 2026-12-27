@@ -17,18 +17,37 @@ Alle Angaben werden je Teil gespeichert und bleiben auch nach einem Neustart.
 
 ## Beschreibung
 
-Immer nach demselben Schema:
+Schlicht und immer nach demselben Schema:
 
-> Ich verkaufe hier eine leistungsstarke ASUS ROG Strix GTX 1080 Ti 11GB Grafikkarte. Die Karte wurde nur zum Gaming verwendet und
-> es wurde nicht mit den Einstellungen gespielt. Sie ist daher in einwandfreiem Zustand.
+> Ich verkaufe hier 32 GB DDR4 Arbeitsspeicher. Er ist noch in einwandfreiem Zustand.
 >
-> Auf Wunsch kann ich die Karte benchmarken, müsste dafür aber die Treiber meiner Karte deinstallieren, daher nur auf Nachfrage.
+> Bei Fragen gerne melden.
 >
 > Da es sich um einen gewerblichen Verkauf handelt gibt es eine einjährige Gewährleistung auf das Produkt.
 
-Aufbau: Einleitung je Kategorie, Nutzung, weitere Infos, Zustand, bei SSDs Anschluss und Geschwindigkeit, Zustandshinweise. Danach
-nach Wahl „Preis ist verhandelbar.“, „Bei Fragen gerne melden.“, bei Grafikkarten das Benchmark-Angebot, bei gewerblichem
-Verkauf die Gewährleistung, zuletzt die Stichpunkte. Für Kleinanzeigen als Text mit `*`-Stichpunkten, für eBay als HTML.
+Aufbau: Einleitung je Kategorie, optional Nutzung und weitere Infos, Zustand, bei SSDs Anschluss und Geschwindigkeit,
+Zustandshinweise. Danach nach Wahl „Preis ist verhandelbar.“, „Bei Fragen gerne melden.“, bei gewerblichem Verkauf die
+Gewährleistung, zuletzt die Stichpunkte. „Leistungsstark“ steht nur bei starken Grafikkarten, etwa ab GTX 1080 Ti, RTX 3060 Ti
+oder RX 6700 XT, nicht bei alter oder schwacher Hardware wie einer GT 710. Für Kleinanzeigen als Text mit `*`-Stichpunkten, für
+eBay als HTML.
+
+## Fotos
+
+Unter Angaben → Fotos: „Fotos hinzufügen“ oder Fotos ins Fenster ziehen. Die App kopiert sie in ihren Ordner und zeigt eine
+Vorschau. Für die Galerie der eBay-Beschreibung müssen die Fotos im Netz liegen: Mit einem kostenlosen Schlüssel von imgbb
+(Konto auf imgbb.com, Schlüssel auf api.imgbb.com, unter Einstellungen eintragen) lädt die App sie gleich hoch, große Fotos
+vorher auf 1600 px verkleinert. Danach stehen sie in der HTML-Beschreibung. „Ordner öffnen“ zeigt die Fotos, um sie ins
+Formular von Kleinanzeigen oder eBay zu ziehen. Der Schlüssel wird unter Windows verschlüsselt gespeichert.
+
+## Suche im Internet
+
+EAN, Herstellernummer, Hersteller mit Adresse und Kontakt und weitere Artikelmerkmale sucht die App über die offizielle
+eBay-API, mit dem eBay-Schlüssel aus PC-Check (dort Einstellungen → Preise → eBay-API). Sie sucht nach der Bezeichnung, nimmt
+passende Angebote, neue Ware zuerst, und liest deren Artikeldetails: EAN, Herstellernummer, Marke, Artikelmerkmale und die
+Herstellerangaben nach der EU-Produktsicherheitsverordnung. Das läuft beim ersten Öffnen eines Teils von selbst und unter
+Angaben → „Im Internet“ auf Knopfdruck. Gefüllt werden nur leere Felder. Gefundene Herstellerangaben merkt sich die App je
+Marke unter Einstellungen, für Kleinanzeigen stehen sie dann bei „Adresse und Kontakt“. Ob ein Angebot die Angaben enthält,
+hängt vom Verkäufer ab; fehlt etwas, steht es gelb als „Pflicht, fehlt“ da.
 
 ## eBay
 
