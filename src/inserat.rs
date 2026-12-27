@@ -100,8 +100,6 @@ pub struct Entwurf {
     pub versand: bool,
     /// "Bei Fragen gerne melden."
     pub fragen: bool,
-    /// Grafikkarten: Benchmark auf Nachfrage anbieten
-    pub benchmark: bool,
     /// Gewerblicher Verkauf: ein Jahr Gewährleistung
     pub gewaehrleistung: bool,
     /// Gehäuse: Farbe, etwa "schwarz"
@@ -115,10 +113,37 @@ pub struct Entwurf {
     /// Stichpunkte, einer je Zeile
     pub punkte: String,
     pub merkmale: Vec<Merkmal>,
-    /// Bild-Adressen für die eBay-Vorlage, eine je Zeile
+    /// Weitere Bild-Adressen für die eBay-Vorlage, eine je Zeile
     pub bilder: String,
-    /// EAN oder Herstellernummer für die Produktsicherheit
+    /// Eigene Fotos: Datei im Ordner der App und, nach dem Hochladen, ihre Adresse im Netz
+    pub fotos: Vec<Foto>,
+    /// EAN für Produktsicherheit und eBay
     pub ean: String,
+    /// Wurde schon im Internet nach EAN, Herstellernummer und Merkmalen gesucht?
+    pub gesucht: bool,
+}
+
+/// Ein eigenes Foto des Teils
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Foto {
+    pub datei: String,
+    /// Adresse beim Bild-Hoster, leer bis zum Hochladen
+    pub url: String,
+}
+
+/// Was die Suche im Internet zu einem Teil gefunden hat
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Fund {
+    pub ean: String,
+    pub herstellernummer: String,
+    pub marke: String,
+    /// Hersteller mit Adresse und Kontakt, für die Produktsicherheit
+    pub hersteller: String,
+    /// Artikelmerkmale wie bei eBay: Name und Wert
+    pub merkmale: Vec<(String, String)>,
+    /// Woher, etwa "eBay · 3 Angebote"
+    pub quelle: String,
 }
 
 /// Standardwerte für neue Entwürfe aus den Einstellungen
@@ -136,9 +161,6 @@ impl Default for Vorgaben {
     }
 }
 
-/// Nutzung, die bei Grafikkarten vorbelegt wird
-pub const NUTZUNG_GPU: &str = "Die Karte wurde nur zum Gaming verwendet und es wurde nicht mit den Einstellungen gespielt.";
-pub const BENCHMARK: &str = "Auf Wunsch kann ich die Karte benchmarken, müsste dafür aber die Treiber meiner Karte deinstallieren, daher nur auf Nachfrage.";
 pub const GEWAEHRLEISTUNG: &str = "Da es sich um einen gewerblichen Verkauf handelt gibt es eine einjährige Gewährleistung auf das Produkt.";
 
 /// Bekannte Marken, Boardpartner vor den Chipherstellern
@@ -234,7 +256,6 @@ fn ohne_marke(bez: &str) -> String {
 pub fn vorschlag(teil_id: u64, name: &str, kategorie: Option<Category>, zustand_text: &str, preis: f64, v: &Vorgaben) -> Entwurf {
     let teil = erkennen(name, kategorie);
     let kategorie = kategorie.or(teil.as_ref().map(|p| p.category));
-    let gpu = kategorie == Some(Category::Gpu);
     let mut punkte = Vec::new();
     let z = zustand_text.to_lowercase();
     if z.contains("ovp") {
@@ -252,10 +273,8 @@ pub fn vorschlag(teil_id: u64, name: &str, kategorie: Option<Category>, zustand_
         vb: v.vb,
         versand: v.versand,
         fragen: v.fragen,
-        benchmark: gpu,
         gewaehrleistung: v.gewerblich,
         farbe: farbe(name).unwrap_or_default().to_string(),
-        nutzung: if gpu { NUTZUNG_GPU.to_string() } else { String::new() },
         punkte: punkte.join("\n"),
         merkmale: merkmale_vorschlag(name, kategorie),
         ..Default::default()
@@ -458,6 +477,11 @@ impl Entwurf {
         t
     }
 
+    /// Starke Grafikkarte laut Tabelle?
+    fn stark(&self) -> bool {
+        erkennen(&self.bezeichnung, Some(Category::Gpu)).is_some_and(|p| gpu::stark(&p.key))
+    }
+
     /// Fürwort für das Teil im Zustandssatz
     fn fuerwort(&self) -> &'static str {
         match self.kategorie {
@@ -475,7 +499,9 @@ impl Entwurf {
             format!("Ich verkaufe hier {vor}{b}{nach}.")
         };
         match self.kategorie {
-            Some(Category::Gpu) => mit("eine leistungsstarke ", "Grafikkarte"),
+            // "leistungsstark" nur bei starken Karten, nicht bei alter oder schwacher Hardware
+            Some(Category::Gpu) if self.stark() => mit("eine leistungsstarke ", "Grafikkarte"),
+            Some(Category::Gpu) => mit("eine ", "Grafikkarte"),
             Some(Category::Storage) => mit("eine ", ""),
             Some(Category::Cpu) => mit("einen ", if self.enthaelt("cpu") { "" } else { "Prozessor" }),
             Some(Category::Ram) => mit("", "Arbeitsspeicher"),
@@ -555,9 +581,6 @@ impl Entwurf {
         if self.fragen {
             absaetze.push("Bei Fragen gerne melden.".into());
         }
-        if self.benchmark && self.kategorie == Some(Category::Gpu) {
-            absaetze.push(BENCHMARK.into());
-        }
         if self.gewaehrleistung {
             absaetze.push(GEWAEHRLEISTUNG.into());
         }
@@ -590,9 +613,64 @@ impl Entwurf {
         h
     }
 
-    /// Bild-Adressen für eBay
+    /// Bild-Adressen für eBay: hochgeladene Fotos, dann weitere Adressen
     pub fn bild_liste(&self) -> Vec<String> {
-        self.bilder.lines().map(str::trim).filter(|l| l.starts_with("http")).map(str::to_string).collect()
+        let fotos = self.fotos.iter().map(|f| f.url.trim()).filter(|u| u.starts_with("http")).map(str::to_string);
+        fotos.chain(self.bilder.lines().map(str::trim).filter(|l| l.starts_with("http")).map(str::to_string)).collect()
+    }
+
+    /// Fotos, die noch nicht hochgeladen sind
+    pub fn nicht_hochgeladen(&self) -> usize {
+        self.fotos.iter().filter(|f| f.url.trim().is_empty()).count()
+    }
+
+    fn merkmal_mut(&mut self, name: &str) -> Option<&mut Merkmal> {
+        self.merkmale.iter_mut().find(|m| m.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Gefundenes übernehmen: Leere Felder füllen, nichts überschreiben, was schon dasteht. Merkmale, die es noch nicht
+    /// gibt, kommen hinten dazu. Gibt die Zahl der gefüllten Angaben zurück.
+    pub fn uebernehmen(&mut self, f: &Fund) -> usize {
+        let mut n = 0;
+        if self.ean.trim().is_empty() && !f.ean.is_empty() {
+            self.ean = f.ean.clone();
+            n += 1;
+        }
+        let mut setzen = |e: &mut Entwurf, name: &str, wert: &str| {
+            if wert.trim().is_empty() {
+                return;
+            }
+            match e.merkmal_mut(name) {
+                Some(m) if m.wert.trim().is_empty() => {
+                    m.wert = wert.trim().to_string();
+                    n += 1;
+                }
+                Some(_) => {}
+                None => {
+                    e.merkmale.push(Merkmal::neu(name, wert.trim(), false));
+                    n += 1;
+                }
+            }
+        };
+        let ean = self.ean.clone();
+        setzen(self, "EAN", &ean);
+        setzen(self, "Herstellernummer", &f.herstellernummer);
+        setzen(self, "Marke", &f.marke);
+        for (name, wert) in &f.merkmale {
+            // EAN und Herstellernummer stehen schon oben, Zustand gehört nicht zu den Merkmalen
+            let k = name.to_lowercase();
+            if matches!(k.as_str(), "ean" | "herstellernummer" | "zustand" | "upc" | "isbn") {
+                continue;
+            }
+            setzen(self, name, wert);
+        }
+        self.gesucht = true;
+        n
+    }
+
+    /// Herstellernummer aus den Merkmalen
+    pub fn herstellernummer(&self) -> &str {
+        self.merkmal("Herstellernummer")
     }
 
     /// Preis glatt in Euro, wie Kleinanzeigen ihn erwartet
@@ -651,12 +729,30 @@ mod tests {
     }
 
     #[test]
-    fn grafikkarte_wie_im_beispiel() {
+    fn schlicht_wie_im_beispiel() {
+        let v = Vorgaben::default();
+        // Arbeitsspeicher genau wie das Beispiel
+        let ram = vorschlag(1, "32 GB DDR4", None, "", 60.0, &v);
+        assert_eq!(
+            ram.text(),
+            "Ich verkaufe hier 32 GB DDR4 Arbeitsspeicher. Er ist noch in einwandfreiem Zustand.\n\nBei Fragen gerne melden.\n\n\
+             Da es sich um einen gewerblichen Verkauf handelt gibt es eine einjährige Gewährleistung auf das Produkt."
+        );
+        // Alte, schwache Karte: nicht "leistungsstark", kein Gaming-Satz, kein Benchmark
+        let gt = vorschlag(2, "GT 710 2GB", None, "", 20.0, &v);
+        assert_eq!(
+            gt.text(),
+            "Ich verkaufe hier eine GT 710 2GB Grafikkarte. Sie ist noch in einwandfreiem Zustand.\n\nBei Fragen gerne melden.\n\n\
+             Da es sich um einen gewerblichen Verkauf handelt gibt es eine einjährige Gewährleistung auf das Produkt."
+        );
+    }
+
+    #[test]
+    fn grafikkarte_stark() {
         let e = gpu();
         assert_eq!(
             e.text(),
-            "Ich verkaufe hier eine leistungsstarke ASUS ROG Strix GTX 1080 Ti 11GB Grafikkarte. Die Karte wurde nur zum Gaming verwendet und es wurde nicht mit den Einstellungen gespielt. Sie ist daher in einwandfreiem Zustand.\n\n\
-             Auf Wunsch kann ich die Karte benchmarken, müsste dafür aber die Treiber meiner Karte deinstallieren, daher nur auf Nachfrage.\n\n\
+            "Ich verkaufe hier eine leistungsstarke ASUS ROG Strix GTX 1080 Ti 11GB Grafikkarte. Sie ist noch in einwandfreiem Zustand.\n\n\
              Da es sich um einen gewerblichen Verkauf handelt gibt es eine einjährige Gewährleistung auf das Produkt."
         );
         assert_eq!(e.titel_ebay(), "ASUS ROG Strix GTX 1080 Ti 11GB GDDR5X Grafikkarte");

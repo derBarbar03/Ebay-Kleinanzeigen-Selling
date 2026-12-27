@@ -39,6 +39,10 @@ pub struct Einstellungen {
     pub fragen: bool,
     /// Hersteller-Angaben für die Produktsicherheit: Name, Adresse und Kontakt
     pub hersteller: Vec<(String, String)>,
+    /// API-Schlüssel von imgbb für die Fotos, nur im Speicher; gespeichert wird er verschlüsselt
+    #[serde(skip)]
+    pub imgbb: String,
+    pub imgbb_gespeichert: String,
 }
 
 impl Default for Einstellungen {
@@ -51,19 +55,35 @@ impl Default for Einstellungen {
             vb: false,
             fragen: true,
             hersteller: Vec::new(),
+            imgbb: String::new(),
+            imgbb_gespeichert: String::new(),
         }
     }
 }
 
 impl Einstellungen {
     pub fn laden(dir: &Path) -> Einstellungen {
-        std::fs::read_to_string(dir.join("einstellungen.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let mut e: Einstellungen = std::fs::read_to_string(dir.join("einstellungen.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        e.imgbb = pc_check::schutz::auspacken(&e.imgbb_gespeichert);
+        e
     }
 
+    /// Speichert die Einstellungen; den imgbb-Schlüssel unter Windows nur verschlüsselt
     pub fn speichern(&self, dir: &Path) {
-        if let Ok(t) = serde_json::to_string_pretty(self) {
+        let mut s = self.clone();
+        s.imgbb_gespeichert = pc_check::schutz::verpacken(&self.imgbb);
+        if let Ok(t) = serde_json::to_string_pretty(&s) {
             let _ = schreiben(&dir.join("einstellungen.json"), &t);
         }
+    }
+
+    /// Hersteller-Angaben aus der Suche merken, wenn es zur Marke noch keine gibt. `true`, wenn neu.
+    pub fn hersteller_lernen(&mut self, marke: &str, angaben: &str) -> bool {
+        if marke.trim().is_empty() || angaben.trim().is_empty() || self.hersteller_angaben(marke).is_some() {
+            return false;
+        }
+        self.hersteller.push((marke.trim().to_string(), angaben.trim().to_string()));
+        true
     }
 
     pub fn vorgaben(&self) -> Vorgaben {
@@ -167,5 +187,9 @@ mod tests {
         let e = Einstellungen { hersteller: vec![("ASUS".into(), "ASUS Computer GmbH, Adresse".into())], ..Default::default() };
         assert_eq!(e.hersteller_angaben("asus"), Some("ASUS Computer GmbH, Adresse"));
         assert_eq!(e.hersteller_angaben("MSI"), None);
+        let mut e = e;
+        assert!(e.hersteller_lernen("MSI", "MSI Technology GmbH, Adresse"));
+        assert!(!e.hersteller_lernen("asus", "andere Adresse"), "vorhandene bleiben");
+        assert_eq!(e.hersteller_angaben("ASUS"), Some("ASUS Computer GmbH, Adresse"));
     }
 }

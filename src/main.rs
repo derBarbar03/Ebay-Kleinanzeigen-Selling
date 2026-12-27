@@ -8,6 +8,7 @@ mod umgebung;
 mod daten;
 mod gpu;
 mod inserat;
+mod suche;
 mod vorlage;
 
 use daten::{Einstellungen, Entwuerfe};
@@ -15,7 +16,10 @@ use eframe::egui::{self, Color32, RichText};
 use inserat::{Entwurf, Zustand};
 use pc_check::bestand::{Bestand, Kanal, Status};
 use pc_check::model::Category;
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use umgebung::theme;
 
@@ -46,6 +50,24 @@ struct Eintrag {
     zustand: String,
 }
 
+/// Ergebnisse aus Hintergrund-Threads
+enum Nachricht {
+    /// Suche im Internet zu einem Entwurf
+    Fund(String, Result<inserat::Fund, String>),
+    /// Foto hochgeladen: Entwurf, Datei, Adresse oder Fehler
+    Foto(String, String, Result<String, String>),
+    FotosFertig(String),
+}
+
+/// Was ein Knopf unter Angaben auslöst, nach dem Zeichnen ausgeführt
+enum Aktion {
+    Suchen,
+    FotosWaehlen,
+    Hochladen,
+    FotoWeg(usize),
+    FotoOrdner,
+}
+
 struct App {
     seite: Seite,
     reiter: Reiter,
@@ -64,6 +86,14 @@ struct App {
     titel: String,
     /// Breite der Wertspalte in den Kopierzeilen, je Frame aus der Seitenbreite
     wertbreite: f32,
+    ctx: egui::Context,
+    tx: Sender<Nachricht>,
+    rx: Receiver<Nachricht>,
+    /// eBay-API mit dem Schlüssel aus PC-Check
+    ebay: Option<Arc<suche::Ebay>>,
+    /// Entwürfe, für die gerade gesucht oder hochgeladen wird
+    sucht: HashSet<String>,
+    laedt: HashSet<String>,
 }
 
 fn euro(v: f64) -> String {
@@ -79,11 +109,20 @@ fn euro(v: f64) -> String {
 }
 
 impl App {
-    fn new(_cc: &eframe::CreationContext<'_>) -> App {
+    fn new(cc: &eframe::CreationContext<'_>) -> App {
+        // Vorschaubilder der Fotos aus Dateien
+        egui_extras::install_image_loaders(&cc.egui_ctx);
         let dir = daten::ordner();
         let pc_dir = daten::pc_check_ordner();
         let (bestand, bestand_stand) = daten::bestand_laden(&pc_dir);
+        let (tx, rx) = channel();
         App {
+            ctx: cc.egui_ctx.clone(),
+            tx,
+            rx,
+            ebay: suche::Ebay::aus_pc_check(&pc_dir).map(Arc::new),
+            sucht: HashSet::new(),
+            laedt: HashSet::new(),
             seite: Seite::Inserieren,
             reiter: Reiter::Angaben,
             akzent: theme::accent(None),
@@ -152,6 +191,137 @@ impl App {
             let neu = inserat::vorschlag(e.teil_id, &e.name, e.kategorie, &e.zustand, preis, &self.einst.vorgaben());
             self.entwuerfe.alle.insert(e.schluessel.clone(), neu);
             self.geaendert = Some(Instant::now());
+            // EAN, Herstellernummer, Hersteller und Merkmale gleich im Internet suchen
+            if self.ebay.is_some() {
+                self.suchen(&e.schluessel);
+            }
+        }
+    }
+
+    /// Im Internet nach EAN, Herstellernummer, Hersteller und Merkmalen suchen, im Hintergrund
+    fn suchen(&mut self, key: &str) {
+        let Some(ebay) = self.ebay.clone() else {
+            self.status = "Für die Suche den eBay-Schlüssel in PC-Check eintragen".into();
+            return;
+        };
+        let Some(bez) = self.entwuerfe.alle.get(key).map(|e| e.bezeichnung.trim().to_string()).filter(|b| !b.is_empty()) else { return };
+        if !self.sucht.insert(key.to_string()) {
+            return;
+        }
+        self.status = format!("Suche {bez} im Internet");
+        let (tx, ctx, key) = (self.tx.clone(), self.ctx.clone(), key.to_string());
+        std::thread::spawn(move || {
+            let f = pc_check::net::Fetcher::new((0.3, 0.8));
+            let _ = tx.send(Nachricht::Fund(key, ebay.suchen(&f, &bez)));
+            ctx.request_repaint();
+        });
+    }
+
+    fn foto_ordner(&self, key: &str) -> PathBuf {
+        self.dir.join("fotos").join(key.replace(['/', '\\', ':'], "-"))
+    }
+
+    /// Fotos in den Ordner der App kopieren und, mit imgbb-Schlüssel, gleich hochladen
+    fn fotos_hinzufuegen(&mut self, key: &str, dateien: Vec<PathBuf>) {
+        let ordner = self.foto_ordner(key);
+        let _ = std::fs::create_dir_all(&ordner);
+        let Some(e) = self.entwuerfe.alle.get_mut(key) else { return };
+        let mut neu = 0;
+        for quelle in dateien {
+            let ext = quelle.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+            if !matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp") {
+                continue;
+            }
+            let name = quelle.file_name().and_then(|n| n.to_str()).unwrap_or("foto.jpg");
+            let ziel = ordner.join(format!("{:02}-{name}", e.fotos.len() + 1));
+            if std::fs::copy(&quelle, &ziel).is_ok() {
+                e.fotos.push(inserat::Foto { datei: ziel.display().to_string(), url: String::new() });
+                neu += 1;
+            }
+        }
+        self.geaendert = Some(Instant::now());
+        self.status = if neu == 0 { "Keine Fotos: nur JPG, PNG oder WebP".into() } else { format!("{neu} Fotos hinzugefügt") };
+        if neu > 0 && !self.einst.imgbb.trim().is_empty() {
+            self.hochladen(key);
+        }
+    }
+
+    /// Fotos ohne Adresse zu imgbb hochladen, im Hintergrund, eins nach dem anderen
+    fn hochladen(&mut self, key: &str) {
+        let schluessel = self.einst.imgbb.trim().to_string();
+        if schluessel.is_empty() {
+            self.status = "Für das Hochladen den imgbb-Schlüssel unter Einstellungen eintragen".into();
+            return;
+        }
+        let Some(e) = self.entwuerfe.alle.get(key) else { return };
+        let offen: Vec<String> = e.fotos.iter().filter(|f| f.url.trim().is_empty()).map(|f| f.datei.clone()).collect();
+        if offen.is_empty() || !self.laedt.insert(key.to_string()) {
+            return;
+        }
+        self.status = format!("Lade {} Fotos hoch", offen.len());
+        let (tx, ctx, key) = (self.tx.clone(), self.ctx.clone(), key.to_string());
+        std::thread::spawn(move || {
+            let f = pc_check::net::Fetcher::new((0.2, 0.5));
+            for datei in offen {
+                let r = suche::hochladen(&f, &schluessel, Path::new(&datei));
+                let _ = tx.send(Nachricht::Foto(key.clone(), datei, r));
+                ctx.request_repaint();
+            }
+            let _ = tx.send(Nachricht::FotosFertig(key));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Ergebnisse der Hintergrund-Threads übernehmen
+    fn nachrichten(&mut self) {
+        while let Ok(n) = self.rx.try_recv() {
+            match n {
+                Nachricht::Fund(key, r) => {
+                    self.sucht.remove(&key);
+                    let Some(e) = self.entwuerfe.alle.get_mut(&key) else { continue };
+                    match r {
+                        Ok(f) => {
+                            let n = e.uebernehmen(&f);
+                            let marke = if e.merkmal("Marke").is_empty() { f.marke.clone() } else { e.merkmal("Marke").to_string() };
+                            let gelernt = self.einst.hersteller_lernen(&marke, &f.hersteller);
+                            if gelernt {
+                                self.einst.speichern(&self.dir);
+                            }
+                            let fehlt: Vec<&str> = [("EAN", f.ean.is_empty()), ("Herstellernummer", f.herstellernummer.is_empty()), ("Hersteller", f.hersteller.is_empty())]
+                                .iter()
+                                .filter(|(_, leer)| *leer)
+                                .map(|(n, _)| *n)
+                                .collect();
+                            self.status = format!(
+                                "{n} Angaben ergänzt · {}{}",
+                                f.quelle,
+                                if fehlt.is_empty() { String::new() } else { format!(" · nicht gefunden: {}", fehlt.join(", ")) }
+                            );
+                        }
+                        Err(f) => {
+                            e.gesucht = true;
+                            self.status = f;
+                        }
+                    }
+                    self.geaendert = Some(Instant::now());
+                }
+                Nachricht::Foto(key, datei, r) => match r {
+                    Ok(url) => {
+                        if let Some(foto) = self.entwuerfe.alle.get_mut(&key).and_then(|e| e.fotos.iter_mut().find(|f| f.datei == datei)) {
+                            foto.url = url;
+                            self.geaendert = Some(Instant::now());
+                        }
+                    }
+                    Err(f) => self.status = f,
+                },
+                Nachricht::FotosFertig(key) => {
+                    self.laedt.remove(&key);
+                    let offen = self.entwuerfe.alle.get(&key).map(|e| e.nicht_hochgeladen()).unwrap_or(0);
+                    if offen == 0 {
+                        self.status = "Fotos hochgeladen, sie stehen in der eBay-Beschreibung".into();
+                    }
+                }
+            }
         }
     }
 
@@ -355,18 +525,43 @@ impl App {
         ui.add_space(10.0);
         self.wertbreite = (ui.available_width() - 300.0).clamp(220.0, 520.0);
         let mut aktion: Option<Kanal> = None;
+        let mut knopf: Option<Aktion> = None;
         if e.bezeichnung.trim().is_empty() && self.reiter != Reiter::Angaben {
             ui.label(RichText::new("Erst unter Angaben eine Bezeichnung eintragen.").color(theme::YELLOW));
             self.reiter = Reiter::Angaben;
         }
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match self.reiter {
-            Reiter::Angaben => self.angaben(ui, &mut e),
+            Reiter::Angaben => knopf = self.angaben(ui, &mut e, &k),
             Reiter::Ebay => aktion = self.ebay(ui, &e),
             Reiter::Kleinanzeigen => aktion = self.kleinanzeigen(ui, &e),
         });
         if e != vorher {
-            self.entwuerfe.alle.insert(k, e.clone());
+            self.entwuerfe.alle.insert(k.clone(), e.clone());
             self.geaendert = Some(Instant::now());
+        }
+        match knopf {
+            Some(Aktion::Suchen) => self.suchen(&k),
+            Some(Aktion::Hochladen) => self.hochladen(&k),
+            Some(Aktion::FotosWaehlen) => {
+                if let Some(dateien) = rfd::FileDialog::new().add_filter("Fotos", &["jpg", "jpeg", "png", "webp"]).set_title("Fotos hinzufügen").pick_files() {
+                    self.fotos_hinzufuegen(&k, dateien);
+                }
+            }
+            Some(Aktion::FotoWeg(i)) => {
+                if let Some(e) = self.entwuerfe.alle.get_mut(&k) {
+                    if i < e.fotos.len() {
+                        let foto = e.fotos.remove(i);
+                        let _ = std::fs::remove_file(&foto.datei);
+                        self.geaendert = Some(Instant::now());
+                    }
+                }
+            }
+            Some(Aktion::FotoOrdner) => {
+                let ordner = self.foto_ordner(&k);
+                let _ = std::fs::create_dir_all(&ordner);
+                let _ = open::that(&ordner);
+            }
+            None => {}
         }
         if let Some(kanal) = aktion {
             match daten::als_inseriert(&self.pc_dir, e.teil_id, e.preis, kanal, chrono::Utc::now().timestamp()) {
@@ -379,7 +574,8 @@ impl App {
         }
     }
 
-    fn angaben(&mut self, ui: &mut egui::Ui, e: &mut Entwurf) {
+    fn angaben(&mut self, ui: &mut egui::Ui, e: &mut Entwurf, key: &str) -> Option<Aktion> {
+        let mut aktion = None;
         let breit = (ui.available_width() - 200.0).clamp(280.0, 640.0);
         egui::Grid::new("angaben").num_columns(2).spacing([24.0, 8.0]).min_col_width(150.0).show(ui, |ui| {
             ui.label("Bezeichnung");
@@ -441,19 +637,73 @@ impl App {
             ui.label("Sätze");
             ui.vertical(|ui| {
                 ui.checkbox(&mut e.fragen, "Bei Fragen gerne melden");
-                if e.kategorie == Some(Category::Gpu) {
-                    ui.checkbox(&mut e.benchmark, "Benchmark auf Nachfrage anbieten");
-                }
                 ui.checkbox(&mut e.gewaehrleistung, "Gewährleistung, gewerblicher Verkauf");
             });
             ui.end_row();
-            ui.label("EAN oder Herstellernummer");
-            ui.add(egui::TextEdit::singleline(&mut e.ean).desired_width(240.0));
+            ui.label("Im Internet");
+            ui.horizontal(|ui| {
+                let laeuft = self.sucht.contains(key);
+                let text = if e.gesucht { "Erneut suchen" } else { "EAN, Herstellernummer und Merkmale suchen" };
+                if ui
+                    .add_enabled(!laeuft && self.ebay.is_some(), egui::Button::new(text))
+                    .on_hover_text("Über die eBay-API: passende Angebote, neue zuerst. Füllt nur leere Felder, auch Hersteller mit Adresse und Kontakt")
+                    .clicked()
+                {
+                    aktion = Some(Aktion::Suchen);
+                }
+                if laeuft {
+                    ui.spinner();
+                } else if self.ebay.is_none() {
+                    ui.label(RichText::new("eBay-Schlüssel in PC-Check eintragen").small().color(theme::YELLOW))
+                        .on_hover_text("PC-Check: Einstellungen → Preise → eBay-API. Danach unter Einstellungen hier neu einlesen");
+                }
+            });
             ui.end_row();
-            ui.label("Bilder für eBay");
-            ui.add(egui::TextEdit::multiline(&mut e.bilder).desired_rows(3).desired_width(breit).hint_text("Bild-Adressen, eine je Zeile, für die Galerie der Vorlage"));
+            ui.label("EAN");
+            ui.add(egui::TextEdit::singleline(&mut e.ean).desired_width(240.0).hint_text("wird gesucht"));
+            ui.end_row();
+            ui.label("Weitere Bild-Adressen");
+            ui.add(egui::TextEdit::multiline(&mut e.bilder).desired_rows(2).desired_width(breit).hint_text("Optional, eine je Zeile, nach den eigenen Fotos"));
             ui.end_row();
         });
+        ui.add_space(14.0);
+        theme::section_title(ui, "Fotos", self.akzent);
+        ui.horizontal(|ui| {
+            if ui.button("Fotos hinzufügen").clicked() {
+                aktion = Some(Aktion::FotosWaehlen);
+            }
+            let offen = e.nicht_hochgeladen();
+            if offen > 0 {
+                let laeuft = self.laedt.contains(key);
+                if ui.add_enabled(!laeuft, egui::Button::new(format!("{offen} hochladen"))).on_hover_text("Zu imgbb, damit die eBay-Beschreibung sie zeigt").clicked() {
+                    aktion = Some(Aktion::Hochladen);
+                }
+                if laeuft {
+                    ui.spinner();
+                }
+            }
+            if ui.button("Ordner öffnen").on_hover_text("Von dort lassen sich die Fotos ins Formular von Kleinanzeigen oder eBay ziehen").clicked() {
+                aktion = Some(Aktion::FotoOrdner);
+            }
+            ui.label(RichText::new("oder Fotos ins Fenster ziehen").small().color(theme::TEXT_MUTED));
+        });
+        if !e.fotos.is_empty() {
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                for (i, f) in e.fotos.iter().enumerate() {
+                    ui.vertical(|ui| {
+                        ui.add(egui::Image::new(format!("file://{}", f.datei)).fit_to_exact_size(egui::vec2(120.0, 90.0)).corner_radius(5));
+                        ui.horizontal(|ui| {
+                            let (text, farbe) = if f.url.is_empty() { ("lokal", theme::TEXT_MUTED) } else { ("online", theme::PROGRESS) };
+                            ui.label(RichText::new(text).small().color(farbe));
+                            if ui.small_button("Entfernen").clicked() {
+                                aktion = Some(Aktion::FotoWeg(i));
+                            }
+                        });
+                    });
+                }
+            });
+        }
         ui.add_space(14.0);
         theme::section_title(ui, "Artikelmerkmale", self.akzent);
         let mut weg: Option<usize> = None;
@@ -480,6 +730,7 @@ impl App {
         if ui.button("Merkmal hinzufügen").clicked() {
             e.merkmale.push(Default::default());
         }
+        aktion
     }
 
     fn marktwert(&self, teil_id: u64) -> Option<f64> {
@@ -568,6 +819,10 @@ impl App {
             }
             let n = e.bild_liste().len();
             ui.label(RichText::new(if n == 0 { "ohne Bilder".to_string() } else { format!("{n} Bilder in der Galerie") }).small().color(theme::TEXT_MUTED));
+            let offen = e.nicht_hochgeladen();
+            if offen > 0 {
+                ui.label(RichText::new(format!("{offen} Fotos noch nicht hochgeladen · unter Angaben")).small().color(theme::YELLOW));
+            }
         });
         ui.add_space(6.0);
         ui.add(egui::Label::new(RichText::new(e.text()).color(theme::TEXT)).wrap());
@@ -606,13 +861,14 @@ impl App {
         let marke = e.merkmal("Marke").to_string();
         let angaben = self.einst.hersteller_angaben(&marke).map(str::to_string);
         egui::Grid::new("ka_gpsr").num_columns(3).spacing([18.0, 8.0]).show(ui, |ui| {
-            self.kopierzeile(ui, "Produktnummer", &e.ean, "");
+            self.kopierzeile(ui, "EAN", &e.ean, "Pflicht");
+            self.kopierzeile(ui, "Herstellernummer", e.herstellernummer(), "Pflicht");
             self.kopierzeile(ui, "Produkthersteller", &marke, "");
             match &angaben {
                 Some(a) => self.kopierzeile(ui, "Adresse und Kontakt", a, ""),
                 None => {
                     ui.label(RichText::new("Adresse und Kontakt").color(theme::TEXT_MUTED));
-                    ui.label(RichText::new("Unter Einstellungen zur Marke hinterlegen").small().color(theme::YELLOW));
+                    ui.label(RichText::new("Nicht gefunden · unter Angaben im Internet suchen oder unter Einstellungen eintragen").small().color(theme::YELLOW));
                     ui.label("");
                     ui.end_row();
                 }
@@ -672,6 +928,27 @@ impl App {
                 self.einst.hersteller.push((String::new(), String::new()));
             }
             ui.add_space(14.0);
+            theme::section_title(ui, "Fotos und Suche", self.akzent);
+            egui::Grid::new("fotos_suche").num_columns(2).spacing([24.0, 10.0]).min_col_width(180.0).show(ui, |ui| {
+                ui.label("imgbb-Schlüssel");
+                ui.add(egui::TextEdit::singleline(&mut self.einst.imgbb).password(true).desired_width(320.0)).on_hover_text(
+                    "Kostenlos: auf imgbb.com ein Konto anlegen, auf api.imgbb.com den API-Schlüssel kopieren. Die Fotos landen dort, damit die eBay-Beschreibung sie zeigen kann. Wird unter Windows verschlüsselt gespeichert",
+                );
+                ui.end_row();
+                ui.label("Suche im Internet");
+                ui.horizontal(|ui| {
+                    if self.ebay.is_some() {
+                        ui.label(RichText::new("eBay-Schlüssel aus PC-Check gefunden").color(theme::PROGRESS));
+                    } else {
+                        ui.label(RichText::new("eBay-Schlüssel fehlt · PC-Check: Einstellungen → Preise → eBay-API").color(theme::YELLOW));
+                    }
+                    if ui.button("Neu einlesen").clicked() {
+                        self.ebay = suche::Ebay::aus_pc_check(&self.pc_dir).map(Arc::new);
+                    }
+                });
+                ui.end_row();
+            });
+            ui.add_space(14.0);
             theme::section_title(ui, "PC-Check", self.akzent);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(self.pc_dir.display().to_string()).color(theme::TEXT_MUTED));
@@ -688,8 +965,17 @@ impl App {
 
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.nachrichten();
         self.bestand_pruefen(false);
         self.speichern_wenn_noetig(false);
+        // Fotos ins Fenster gezogen: zum geöffneten Inserat
+        let gezogen: Vec<PathBuf> = ui.ctx().input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if !gezogen.is_empty() {
+            match self.auswahl.clone().filter(|k| self.entwuerfe.alle.contains_key(k)) {
+                Some(k) => self.fotos_hinzufuegen(&k, gezogen),
+                None => self.status = "Erst links ein Teil wählen, dann Fotos hineinziehen".into(),
+            }
+        }
         ui.ctx().request_repaint_after(Duration::from_secs(2));
         // Teile im Lager im Fenstertitel, nur bei Änderung senden
         let lager = self.bestand.kaeufe.iter().flat_map(|k| k.teile.iter()).filter(|t| t.status == Status::Lager).count();

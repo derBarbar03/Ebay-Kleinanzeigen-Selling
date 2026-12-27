@@ -14,6 +14,10 @@ serde_json = "1"
 dirs = "7"
 chrono = "0.4"
 open = "5"
+# Fotos: Vorschaubilder, Verkleinern vor dem Hochladen, Dateiauswahl
+egui_extras = { version = "0.38.1", features = ["image", "file"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+rfd = "0.15"
 # Bestand, Teileerkennung und Marktwerte aus PC-Check
 pc-check = { git = "https://github.com/derBarbar03/kleinanzeigen-pc-check", branch = "main" }
 

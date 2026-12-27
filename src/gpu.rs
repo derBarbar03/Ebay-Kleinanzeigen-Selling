@@ -100,6 +100,52 @@ pub fn daten(key: &str) -> Option<GpuDaten> {
     })
 }
 
+/// Starke Karte, bei der "leistungsstark" in der Beschreibung passt. Alte und schwache Karten wie GT 710, GTX 1650
+/// oder RX 6600 nicht.
+pub fn stark(key: &str) -> bool {
+    let key = key.split('@').next().unwrap_or(key);
+    const STARK: [&str; 37] = [
+        "nvidia:gtx-1080-ti",
+        "nvidia:rtx-2070-super",
+        "nvidia:rtx-2080",
+        "nvidia:rtx-2080-super",
+        "nvidia:rtx-2080-ti",
+        "nvidia:rtx-3060-ti",
+        "nvidia:rtx-3070",
+        "nvidia:rtx-3070-ti",
+        "nvidia:rtx-3080",
+        "nvidia:rtx-3080-ti",
+        "nvidia:rtx-3090",
+        "nvidia:rtx-3090-ti",
+        "nvidia:rtx-4060-ti",
+        "nvidia:rtx-4070",
+        "nvidia:rtx-4070-super",
+        "nvidia:rtx-4070-ti",
+        "nvidia:rtx-4070-ti-super",
+        "nvidia:rtx-4080",
+        "nvidia:rtx-4080-super",
+        "nvidia:rtx-4090",
+        "nvidia:rtx-5060",
+        "nvidia:rtx-5060-ti",
+        "nvidia:rtx-5070",
+        "nvidia:rtx-5070-ti",
+        "nvidia:rtx-5080",
+        "nvidia:rtx-5090",
+        "amd:rx-6700-xt",
+        "amd:rx-6750-xt",
+        "amd:rx-6800",
+        "amd:rx-6800-xt",
+        "amd:rx-6900-xt",
+        "amd:rx-6950-xt",
+        "amd:rx-7800-xt",
+        "amd:rx-7900-gre",
+        "amd:rx-7900-xt",
+        "amd:rx-7900-xtx",
+        "amd:rx-9070-xt",
+    ];
+    STARK.contains(&key) || matches!(key, "amd:rx-7700-xt" | "amd:rx-9070" | "amd:rx-9060-xt" | "amd:rx-5700-xt" | "intel:arc-a770" | "intel:arc-b580")
+}
+
 /// GPU-Hersteller aus dem Schlüssel: "NVIDIA", "AMD" oder "Intel"
 pub fn hersteller(key: &str) -> Option<&'static str> {
     match key.split(':').next()? {
@@ -122,5 +168,7 @@ mod tests {
         assert_eq!(daten("amd:rx-7900-xtx").unwrap().vram, &[24]);
         assert!(daten("nvidia:gtx-480").is_none());
         assert_eq!(hersteller("amd:rx-6800"), Some("AMD"));
+        assert!(stark("nvidia:gtx-1080-ti") && stark("nvidia:rtx-3060-ti") && stark("amd:rx-7700-xt"));
+        assert!(!stark("nvidia:gt-710") && !stark("nvidia:gtx-1650") && !stark("amd:rx-6600") && !stark("nvidia:rtx-3060"));
     }
 }
